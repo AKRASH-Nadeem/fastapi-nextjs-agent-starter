@@ -1,0 +1,27 @@
+[project]
+name = "fastapi-nextjs-agent-backend"
+version = "0.1.0"
+description = "Lightweight FastAPI backend with typed SSE agent streaming, security headers, and rate limiting."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.34.0",
+  "pydantic-settings>=2.7.0",
+  "httpx>=0.28.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0",
+  "anyio>=4.8.0",
+  "ruff>=0.9.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
