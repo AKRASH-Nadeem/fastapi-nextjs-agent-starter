@@ -1,9 +1,20 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentSSEEvent, ChatItem, ToolTrace } from "@/lib/sse";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const STORAGE_KEY = "fastapi-nextjs-agent-starter:messages:v1";
+
+function isValidChatItem(item: unknown): item is ChatItem {
+  if (!item || typeof item !== "object") return false;
+  const candidate = item as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    (candidate.role === "user" || candidate.role === "assistant") &&
+    typeof candidate.content === "string"
+  );
+}
 
 export function parseSSEBlock(block: string): AgentSSEEvent | null {
   let event = "message";
@@ -25,11 +36,57 @@ export function useAgentStream() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const hasHydratedRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(isValidChatItem);
+          if (valid.length > 0) {
+            setMessages(valid);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed or inaccessible localStorage.
+    } finally {
+      hasHydratedRef.current = true;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasHydratedRef.current || isStreaming) return;
+    try {
+      if (messages.length === 0) {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
+      }
+    } catch {
+      // Ignore storage quota or access errors.
+    }
+  }, [messages, isStreaming]);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     setIsStreaming(false);
+  }, []);
+
+  const clear = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsStreaming(false);
+    setMessages([]);
+    setError(null);
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors.
+    }
   }, []);
 
   const send = useCallback(
@@ -127,5 +184,5 @@ export function useAgentStream() {
     [isStreaming, messages],
   );
 
-  return { messages, isStreaming, error, send, stop };
+  return { messages, isStreaming, error, send, stop, clear };
 }

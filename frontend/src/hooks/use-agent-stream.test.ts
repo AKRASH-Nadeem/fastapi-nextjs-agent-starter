@@ -68,8 +68,11 @@ describe("parseSSEBlock", () => {
   });
 });
 
+const STORAGE_KEY = "fastapi-nextjs-agent-starter:messages:v1";
+
 describe("useAgentStream", () => {
   beforeEach(() => {
+    window.localStorage.clear();
     vi.restoreAllMocks();
   });
 
@@ -176,5 +179,90 @@ describe("useAgentStream", () => {
 
     expect(result.current.error).toBeNull();
     expect(result.current.isStreaming).toBe(false);
+  });
+
+  it("hydrates valid persisted messages from localStorage and ignores malformed entries", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify([
+        { id: "m1", role: "user", content: "Saved question" },
+        { id: "m2", role: "assistant", content: "Saved answer" },
+        { id: 123, role: "invalid", content: null },
+      ]),
+    );
+
+    const { result } = renderHook(() => useAgentStream());
+
+    expect(result.current.messages).toEqual([
+      { id: "m1", role: "user", content: "Saved question" },
+      { id: "m2", role: "assistant", content: "Saved answer" },
+    ]);
+  });
+
+  it("persists completed non-streaming messages and resets state + storage on clear()", async () => {
+    const stream = createSSEStream([
+      'event: token\ndata: {"text":"Persisted reply"}\n\n',
+      'event: done\ndata: {"mode":"mock"}\n\n',
+    ]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream, { status: 200 })));
+
+    const { result } = renderHook(() => useAgentStream());
+
+    await act(async () => {
+      await result.current.send("Keep me");
+    });
+
+    const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]");
+    expect(stored).toHaveLength(2);
+    expect(stored[0]).toMatchObject({ role: "user", content: "Keep me" });
+    expect(stored[1]).toMatchObject({ role: "assistant", content: "Persisted reply" });
+
+    act(() => {
+      result.current.clear();
+    });
+
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.error).toBeNull();
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it("does not persist messages while streaming is in progress", async () => {
+    let releaseRead: (() => void) | undefined;
+    const pendingStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        return new Promise<void>((resolve) => {
+          releaseRead = () => {
+            controller.close();
+            resolve();
+          };
+        });
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(pendingStream, { status: 200 })),
+    );
+
+    const { result } = renderHook(() => useAgentStream());
+
+    let sendPromise!: Promise<void>;
+    act(() => {
+      sendPromise = result.current.send("In flight");
+    });
+
+    await waitFor(() => {
+      expect(result.current.isStreaming).toBe(true);
+    });
+
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
+
+    act(() => {
+      result.current.stop();
+    });
+    if (releaseRead) releaseRead();
+    await act(async () => {
+      await sendPromise;
+    });
   });
 });
