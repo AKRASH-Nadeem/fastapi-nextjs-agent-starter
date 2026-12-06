@@ -186,7 +186,20 @@ describe("useAgentStream", () => {
       STORAGE_KEY,
       JSON.stringify([
         { id: "m1", role: "user", content: "Saved question" },
-        { id: "m2", role: "assistant", content: "Saved answer" },
+        {
+          id: "m2",
+          role: "assistant",
+          content: "Saved answer",
+          tools: [{ id: "t1", name: "lookup", status: "done", output: "ok" }],
+        },
+        { id: "m3", role: "assistant", content: "" },
+        { id: "m4", role: "assistant", content: "Bad tools", tools: "not-an-array" },
+        {
+          id: "m5",
+          role: "assistant",
+          content: "Bad tool item",
+          tools: [{ id: "t2", name: "lookup", status: "invalid" }],
+        },
         { id: 123, role: "invalid", content: null },
       ]),
     );
@@ -195,7 +208,12 @@ describe("useAgentStream", () => {
 
     expect(result.current.messages).toEqual([
       { id: "m1", role: "user", content: "Saved question" },
-      { id: "m2", role: "assistant", content: "Saved answer" },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Saved answer",
+        tools: [{ id: "t1", name: "lookup", status: "done", output: "ok" }],
+      },
     ]);
   });
 
@@ -264,5 +282,41 @@ describe("useAgentStream", () => {
     await act(async () => {
       await sendPromise;
     });
+  });
+
+  it("omits empty-content assistant placeholders from localStorage after a failed stream", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+
+    const { result } = renderHook(() => useAgentStream());
+
+    await act(async () => {
+      await result.current.send("Will fail");
+    });
+
+    const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "[]");
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ role: "user", content: "Will fail" });
+  });
+
+  it("clears messages when another tab removes the storage key", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify([{ id: "m1", role: "user", content: "From tab 1" }]),
+    );
+
+    const { result } = renderHook(() => useAgentStream());
+    expect(result.current.messages).toHaveLength(1);
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: STORAGE_KEY,
+          newValue: null,
+        }),
+      );
+    });
+
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.error).toBeNull();
   });
 });

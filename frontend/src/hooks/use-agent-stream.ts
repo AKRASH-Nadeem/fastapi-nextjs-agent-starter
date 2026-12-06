@@ -6,13 +6,27 @@ import type { AgentSSEEvent, ChatItem, ToolTrace } from "@/lib/sse";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const STORAGE_KEY = "fastapi-nextjs-agent-starter:messages:v1";
 
+function isValidToolTrace(item: unknown): item is ToolTrace {
+  if (!item || typeof item !== "object") return false;
+  const candidate = item as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    typeof candidate.name === "string" &&
+    (candidate.status === "running" || candidate.status === "done") &&
+    (candidate.output === undefined || typeof candidate.output === "string")
+  );
+}
+
 function isValidChatItem(item: unknown): item is ChatItem {
   if (!item || typeof item !== "object") return false;
   const candidate = item as Record<string, unknown>;
   return (
     typeof candidate.id === "string" &&
     (candidate.role === "user" || candidate.role === "assistant") &&
-    typeof candidate.content === "string"
+    typeof candidate.content === "string" &&
+    candidate.content.length > 0 &&
+    (candidate.tools === undefined ||
+      (Array.isArray(candidate.tools) && candidate.tools.every(isValidToolTrace)))
   );
 }
 
@@ -60,15 +74,41 @@ export function useAgentStream() {
   useEffect(() => {
     if (!hasHydratedRef.current || isStreaming) return;
     try {
-      if (messages.length === 0) {
+      const persistable = messages.filter((m) => m.content.length > 0);
+      if (persistable.length === 0) {
         window.localStorage.removeItem(STORAGE_KEY);
       } else {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistable));
       }
     } catch {
       // Ignore storage quota or access errors.
     }
   }, [messages, isStreaming]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY) return;
+      if (event.newValue === null) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setIsStreaming(false);
+        setMessages([]);
+        setError(null);
+        return;
+      }
+      try {
+        const parsed: unknown = JSON.parse(event.newValue);
+        if (Array.isArray(parsed)) {
+          setMessages(parsed.filter(isValidChatItem));
+        }
+      } catch {
+        // Ignore malformed cross-tab storage updates.
+      }
+    };
+
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
